@@ -336,7 +336,7 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 		// It probes on the stream itself when Signal echoes there, otherwise through
 		// Send, which an older Signal routes back onto the stream.
 		probe := c.sendReceiveProbe
-		if stream.echoesProbes {
+		if stream.version >= 1 {
 			probe = c.streamReceiveProbe(stream)
 		}
 		c.markReceived()
@@ -407,15 +407,15 @@ func (c *GrpcClient) notifyStreamConnected() {
 // registeredStream is a stream Signal registered, with what Signal confirmed for it.
 type registeredStream struct {
 	proto.SignalExchange_ConnectStreamClient
-	// writeMu serializes the probes written on the stream: gRPC allows one
-	// SendMsg at a time per stream.
+	// writeMu serializes the writes on the stream: gRPC allows one SendMsg at a
+	// time per stream.
 	writeMu sync.Mutex
-	// echoesProbes is set when Signal echoes every probe written on the stream.
-	echoesProbes bool
+	// version is the stream version Signal confirmed, 0 when it confirmed none.
+	version int
 }
 
-// sendProbe writes msg on the stream, after any probe still being written.
-func (s *registeredStream) sendProbe(msg *proto.EncryptedMessage) error {
+// write writes msg on the stream, after any write still in progress.
+func (s *registeredStream) write(msg *proto.EncryptedMessage) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.Send(msg)
@@ -449,7 +449,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	stream.echoesProbes = signalStreamVersion(header) >= 1
+	stream.version = signalStreamVersion(header)
 
 	return stream, nil
 }
@@ -478,7 +478,7 @@ func (c *GrpcClient) selfProbe() (*proto.EncryptedMessage, error) {
 func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream *registeredStream) {
 	msg, err := c.selfProbe()
 	if err == nil {
-		err = stream.sendProbe(msg)
+		err = stream.write(msg)
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Debugf("failed to send signal registration probe: %v", err)
@@ -777,7 +777,7 @@ func (c *GrpcClient) streamReceiveProbe(stream *registeredStream) receiveProbe {
 		c.watchdogWg.Add(1)
 		go func() {
 			defer c.watchdogWg.Done()
-			if err := stream.sendProbe(msg); err != nil && ctx.Err() == nil {
+			if err := stream.write(msg); err != nil && ctx.Err() == nil {
 				log.Debugf("failed to write signal receive probe on the stream: %v", err)
 			}
 		}()

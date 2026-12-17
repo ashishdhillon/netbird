@@ -154,7 +154,7 @@ func TestRegisteredStreamSerializesProbeWrites(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range perWriter {
-				assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
+				assert.NoError(t, stream.write(&sigProto.EncryptedMessage{}))
 			}
 		}()
 	}
